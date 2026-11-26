@@ -1,0 +1,11 @@
+{
+  "name": "fluorodiff-crew-eval",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "tsx": "4.20.3",
+    "zod": "4.6.7"
+  }
+}

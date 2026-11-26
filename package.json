@@ -1,0 +1,37 @@
+{
+  "name": "fluorodiff-crew-exorcist",
+  "version": "1.0.0",
+  "description": "Companion Kiro Crew Conductor Mode PR patrol, single-pass isolated repair runner, secret-free offline evaluator, and least-privilege review branch publisher for FluoroDiff.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./eval": {
+      "import": "./evals/accept-eval.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "eval:local": "tsx evals/accept-eval.ts"
+  },
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.20.3",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

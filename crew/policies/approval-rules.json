@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "1.0.0",
+  "policyName": "fluorodiff-crew-exorcist-approval-rules",
+  "branchProtection": {
+    "forbiddenTargets": [
+      "main",
+      "master",
+      "release/*",
+      "HEAD"
+    ],
+    "allowedPublishPattern": "^fluorodiff/exorcise-pr-[1-9][0-9]*-[0-9a-f]{7,12}$",
+    "forbidForcePush": true,
+    "forbidPushToOriginalPrHead": true
+  },
+  "humanReview": {
+    "requireDraftStackedPr": true,
+    "requireHumanMerge": true,
+    "autoMergeAllowed": false,
+    "requirePassEvalVerdict": true,
+    "requirePatchSha256Match": true
+  },
+  "protectedGlobs": [
+    ".kiro/**",
+    ".git/**",
+    "package.json",
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    ".github/workflows/**",
+    "Dockerfile*"
+  ]
+}

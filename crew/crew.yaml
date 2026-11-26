@@ -1,0 +1,62 @@
+schemaVersion: "1.0"
+name: fluorodiff-crew-exorcist
+mode: conductor
+harness: kiro
+description: >
+  Unattended Kiro Crew Conductor Mode PR patrol for FluoroDiff. Filters green-CI
+  TypeScript/JavaScript PRs, runs single-pass zero-shell repair, verifies offline
+  in a secret-free --network=none container, and publishes passing patches only
+  to fluorodiff/exorcise-pr-<PR_NUM>-<SHORT_SHA>.
+
+triggers:
+  github:
+    events:
+      - pull_request.opened
+      - pull_request.synchronize
+    filters:
+      check_suite_conclusion: success
+      file_extensions:
+        - .ts
+        - .tsx
+        - .js
+        - .jsx
+        - .mjs
+        - .cjs
+  schedule:
+    cron: "*/15 * * * *"
+    timezone: UTC
+
+autonomy:
+  maxRepairPassesPerCommitSha: 1
+  allowRecursiveRetries: false
+  directPushToMain: false
+  directPushToPrHead: false
+  reviewBranchPattern: "fluorodiff/exorcise-pr-<PR_NUM>-<SHORT_SHA>"
+  approvalPolicyFile: "crew/policies/approval-rules.json"
+
+containers:
+  worker:
+    dockerfile: "docker/Dockerfile.worker"
+    image: "fluorodiff-crew-worker:1.0.0"
+    agentManifest: ".kiro/agents/fluorodiff-exorcist.json"
+    readOnlyAgentManifest: true
+  evaluator:
+    dockerfile: "docker/Dockerfile.eval"
+    image: "fluorodiff-crew-eval:1.0.0"
+    network: none
+    readOnlyRootFs: true
+    capDropAll: true
+    noNewPrivileges: true
+    secrets: []
+    pidsLimit: 128
+    memoryLimit: "512m"
+    cpuLimit: "1"
+
+escalation:
+  onEvalFail:
+    publishBranch: false
+    action: comment_and_escalate_human
+    includeFluorescenceSummary: true
+  onLayer1ScopeViolation:
+    requireHumanMcpElicitationWaiver: true
+    publishBranch: false

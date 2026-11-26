@@ -1,0 +1,20 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Ephemeral runtime work directories (NEVER ignore .kiro/)
+.fluorodiff-work/
+tmp/
+.tmp/
+
+# OS & editor noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Local env files (secrets must never be committed)
+.env
+.env.*
+!.env.example

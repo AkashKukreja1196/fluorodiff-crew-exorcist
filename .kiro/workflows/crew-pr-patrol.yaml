@@ -1,0 +1,66 @@
+name: crew-pr-patrol
+version: "1.0"
+description: >
+  Kiro Crew Conductor Mode PR patrol workflow: validates green-CI TS/JS PRs,
+  dispatches a single-pass isolated fluorodiff-exorcist repair, runs secret-free
+  offline acceptance evaluation (--network=none --read-only), and publishes
+  passing repairs strictly to fluorodiff/exorcise-pr-<PR_NUM>-<SHORT_SHA>.
+
+inputs:
+  pr_number:
+    type: integer
+  head_sha:
+    type: string
+  workspace_path:
+    type: string
+    default: "."
+  report_before_path:
+    type: string
+    default: ".fluorodiff-work/report-before.json"
+  eval_output_dir:
+    type: string
+    default: ".fluorodiff-work/eval-out"
+
+steps:
+  - id: single-pass-repair
+    name: "Isolated Single-Pass Repair (fluorodiff-exorcist)"
+    type: command
+    fresh_context: true
+    command: >
+      node dist/src/run-single-pass.js
+      --workspace "${{ inputs.workspace_path }}"
+      --report "${{ inputs.report_before_path }}"
+      --pr "${{ inputs.pr_number }}"
+      --sha "${{ inputs.head_sha }}"
+
+  - id: offline-accept-eval
+    name: "Secret-Free Offline Evaluator (--network=none --read-only)"
+    depends_on: [single-pass-repair]
+    type: command
+    fresh_context: true
+    command: >
+      docker run --rm
+      --network=none
+      --read-only
+      --tmpfs /tmp:rw,noexec,nosuid,size=64m
+      --cap-drop=ALL
+      --security-opt=no-new-privileges
+      --pids-limit=128
+      --memory=512m
+      --cpus=1
+      -v "${{ inputs.workspace_path }}:/workspace:ro"
+      -v "${{ inputs.report_before_path }}:/input/report-before.json:ro"
+      -v "${{ inputs.eval_output_dir }}:/output:rw"
+      fluorodiff-crew-eval:1.0.0
+
+  - id: publish-review-branch
+    name: "Host-Side Least-Privilege Review Branch Publisher"
+    depends_on: [offline-accept-eval]
+    type: command
+    fresh_context: true
+    command: >
+      node dist/src/branch-publisher.js
+      --workspace "${{ inputs.workspace_path }}"
+      --verdict "${{ inputs.eval_output_dir }}/eval-verdict.json"
+      --pr "${{ inputs.pr_number }}"
+      --sha "${{ inputs.head_sha }}"
