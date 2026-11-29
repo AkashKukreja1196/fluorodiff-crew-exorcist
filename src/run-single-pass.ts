@@ -173,7 +173,7 @@ export function defaultKiroCliExecutor(params: {
 }
 
 function getGitDiff(repoRoot: string): string {
-  const res = spawnSync('git', ['diff', '--no-ext-diff', '--unified=3'], {
+  const res = spawnSync('git', ['diff', 'HEAD', '--no-ext-diff', '--unified=3'], {
     cwd: repoRoot,
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,

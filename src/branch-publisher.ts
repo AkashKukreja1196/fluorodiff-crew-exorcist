@@ -251,7 +251,7 @@ if (isDirectExecution) {
   const verdict = EvalVerdictSchema.parse(
     JSON.parse(fs.readFileSync(verdictPath, 'utf8')) as unknown,
   );
-  const diffRes = defaultGitRunner(workspace, ['diff', '--no-ext-diff', '--unified=3']);
+  const diffRes = defaultGitRunner(workspace, ['diff', 'HEAD', '--no-ext-diff', '--unified=3']);
   const result = publishVerifiedReviewBranch({
     repoRoot: workspace,
     verdict,

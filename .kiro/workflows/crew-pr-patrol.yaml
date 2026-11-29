@@ -9,6 +9,8 @@ description: >
 inputs:
   pr_number:
     type: integer
+  pr_head_ref:
+    type: string
   head_sha:
     type: string
   workspace_path:
@@ -30,8 +32,6 @@ steps:
       node dist/src/run-single-pass.js
       --workspace "${{ inputs.workspace_path }}"
       --report "${{ inputs.report_before_path }}"
-      --pr "${{ inputs.pr_number }}"
-      --sha "${{ inputs.head_sha }}"
 
   - id: offline-accept-eval
     name: "Secret-Free Offline Evaluator (--network=none --read-only)"
@@ -62,5 +62,4 @@ steps:
       node dist/src/branch-publisher.js
       --workspace "${{ inputs.workspace_path }}"
       --verdict "${{ inputs.eval_output_dir }}/eval-verdict.json"
-      --pr "${{ inputs.pr_number }}"
-      --sha "${{ inputs.head_sha }}"
+      --pr-head "${{ inputs.pr_head_ref }}"

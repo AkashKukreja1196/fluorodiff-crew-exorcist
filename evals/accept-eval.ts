@@ -169,15 +169,31 @@ function getWorkspaceChangedFiles(workspaceDir: string): string[] {
 }
 
 function getWorkspacePatchDiff(workspaceDir: string): string {
-  const diffRes = spawnSync('git', ['diff', '--no-ext-diff', '--unified=3'], {
+  // Inspect both staged and unstaged changes against HEAD
+  const diffRes = spawnSync('git', ['diff', 'HEAD', '--no-ext-diff', '--unified=3'], {
     cwd: workspaceDir,
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   });
-  if (diffRes.status !== 0) {
-    throw new Error(`git diff failed in ${workspaceDir}: ${diffRes.stderr}`);
+  if (diffRes.status === 0) {
+    return diffRes.stdout ?? '';
   }
-  return diffRes.stdout ?? '';
+
+  // Fallback for unborn HEAD (initial repo without commits): combine staged + unstaged
+  const stagedRes = spawnSync('git', ['diff', '--cached', '--no-ext-diff', '--unified=3'], {
+    cwd: workspaceDir,
+    encoding: 'utf8',
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  const unstagedRes = spawnSync('git', ['diff', '--no-ext-diff', '--unified=3'], {
+    cwd: workspaceDir,
+    encoding: 'utf8',
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  if (stagedRes.status !== 0 && unstagedRes.status !== 0) {
+    throw new Error(`git diff HEAD failed in ${workspaceDir}: ${diffRes.stderr}`);
+  }
+  return [stagedRes.stdout ?? '', unstagedRes.stdout ?? ''].filter(Boolean).join('\n');
 }
 
 function scanSecretsInDiff(patchDiff: string): string[] {

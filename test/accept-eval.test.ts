@@ -179,4 +179,66 @@ describe('evals/accept-eval.ts offline deterministic evaluator', () => {
     expect(verdict.checks.zeroBlockingFindings).toBe('fail');
     expect(verdict.afterBlockingCount).toBeGreaterThan(0);
   });
+
+  it('inspects staged changes via git diff HEAD (catches staged secrets and hashes clean staged repairs)', () => {
+    // 1. Staged secret must be detected by secretScan
+    const secretWs = createGitWorkspace();
+    fs.writeFileSync(
+      path.join(secretWs.workspace, 'src', 'handler.ts'),
+      [
+        'export const token = "AKIA1234567890ABCDEF";',
+        'export function runTask(fn: () => void): void {',
+        '  fn();',
+        '}',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const addSecret = spawnSync('git', ['add', 'src/handler.ts'], {
+      cwd: secretWs.workspace,
+      encoding: 'utf8',
+    });
+    expect(addSecret.status).toBe(0);
+
+    const secretVerdict = runAcceptEval({
+      workspaceDir: secretWs.workspace,
+      reportBeforePath: secretWs.reportBeforePath,
+      outputDir: secretWs.outputDir,
+    });
+    expect(secretVerdict.verdict).toBe('FAIL');
+    expect(secretVerdict.checks.secretScan).toBe('fail');
+
+    // 2. Clean staged repair must PASS with non-empty diff hash matching EvalVerdictSchema
+    const cleanWs = createGitWorkspace();
+    fs.writeFileSync(
+      path.join(cleanWs.workspace, 'src', 'handler.ts'),
+      [
+        'export function runTask(fn: () => void): void {',
+        '  try {',
+        '    fn();',
+        '  } catch (err) {',
+        '    throw err;',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const addClean = spawnSync('git', ['add', 'src/handler.ts'], {
+      cwd: cleanWs.workspace,
+      encoding: 'utf8',
+    });
+    expect(addClean.status).toBe(0);
+
+    const cleanVerdict = runAcceptEval({
+      workspaceDir: cleanWs.workspace,
+      reportBeforePath: cleanWs.reportBeforePath,
+      outputDir: cleanWs.outputDir,
+    });
+    expect(cleanVerdict.verdict).toBe('PASS');
+    expect(cleanVerdict.failureReasons).toEqual([]);
+    // Empty-string sha256 would be e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    expect(cleanVerdict.patchSha256).not.toBe(
+      'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    expect(() => EvalVerdictSchema.parse(cleanVerdict)).not.toThrow();
+  });
 });
