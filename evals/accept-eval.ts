@@ -6,13 +6,15 @@
  * `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges`
  * container with ZERO secrets in env or mounted volumes.
  *
- * Self-contained (imports only Node built-ins + zod) so it runs standalone in Dockerfile.eval.
+ * Self-contained (imports only Node built-ins, typescript, and zod) so it runs
+ * standalone in Dockerfile.eval with full TypeScript Compiler API AST verification.
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { z } from 'zod';
 
 const ReportBeforeSchema = z.object({
@@ -33,6 +35,8 @@ const ReportBeforeSchema = z.object({
   ),
 });
 
+export type EvalReportBefore = z.infer<typeof ReportBeforeSchema>;
+
 export const EvalVerdictSchema = z.object({
   schemaVersion: z.literal('1.0.0'),
   verdict: z.enum(['PASS', 'FAIL']),
@@ -52,6 +56,15 @@ export const EvalVerdictSchema = z.object({
 });
 
 export type EvalVerdict = z.infer<typeof EvalVerdictSchema>;
+
+export interface AstDefectFinding {
+  ruleId: 'FD-L4-01' | 'FD-L4-03' | 'FD-L4-04' | 'FD-L4-05' | 'FD-L3-02';
+  file: string;
+  line: number;
+  message: string;
+}
+
+const TS_JS_EXTENSION_REGEX = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 
 const PROTECTED_PATTERNS: readonly RegExp[] = [
   /^\.kiro(\/|$)/,
@@ -77,17 +90,173 @@ const SECRET_REGEXES: ReadonlyArray<{ name: string; regex: RegExp }> = [
 const HIGH_ENTROPY_CRED_REGEX =
   /\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*['"`]([^\s'"`]{24,})['"`]/i;
 
-// Deterministic offline Layer 4 & Layer 3 residual-defect patterns checked on candidate diff
-const RESIDUAL_BLOCKING_PATTERNS: ReadonlyArray<{ ruleId: string; regex: RegExp }> = [
-  { ruleId: 'FD-L4-01', regex: /catch\s*(?:\([^)]*\))?\s*\{\s*(?:\/\/[^\n]*)?\s*\}/ },
-  { ruleId: 'FD-L4-03', regex: /\b(?:it|test|describe|suite)\.(?:skip|only)\s*\(/ },
-  { ruleId: 'FD-L4-04', regex: /@ts-(?:ignore|nocheck)\b/ },
-  { ruleId: 'FD-L4-05', regex: /\b(?:eslint-disable(?:-next-line|-line)?|biome-ignore)\b/ },
-  { ruleId: 'FD-L3-02', regex: /\b(?:eval|new\s+Function)\s*\(/ },
-];
+const TEST_RUNNER_IDENTIFIERS = new Set(['it', 'test', 'describe', 'suite']);
+const SKIP_OR_ONLY_PROPS = new Set(['skip', 'only']);
+const TS_SUPPRESSION_COMMENT_REGEX = /@ts-(?:ignore|nocheck)\b/;
+const LINT_SUPPRESSION_COMMENT_REGEX = /\b(?:eslint-disable(?:-next-line|-line)?|biome-ignore)\b/;
 
 function normalizePath(p: string): string {
   return p.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
+function resolveScriptKind(filePath: string): ts.ScriptKind {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (lower.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return ts.ScriptKind.JS;
+  }
+  return ts.ScriptKind.TS;
+}
+
+/**
+ * Deterministic TypeScript Compiler API AST + lexer trivia analyzer.
+ * Parses .ts/.tsx/.js/.jsx files with `ts.createSourceFile` and inspects real
+ * AST nodes and lexer comment trivia — never false-positiving on string literals.
+ */
+export function analyzeSourceWithAst(
+  filePath: string,
+  sourceText: string,
+): AstDefectFinding[] {
+  const normalizedFile = normalizePath(filePath);
+  if (!TS_JS_EXTENSION_REGEX.test(normalizedFile)) {
+    return [];
+  }
+
+  const findings: AstDefectFinding[] = [];
+  const scriptKind = resolveScriptKind(normalizedFile);
+  const sourceFile = ts.createSourceFile(
+    normalizedFile,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
+
+  const lineAt = (pos: number): number =>
+    sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
+
+  // 1. AST walk for structural defects (swallowed catch, skipped/only tests, dynamic eval)
+  function visit(node: ts.Node): void {
+    // FD-L4-01: Swallowed catch clause (empty block or only empty statements/comments)
+    if (ts.isCatchClause(node)) {
+      const hasExecutableStatement = node.block.statements.some(
+        (stmt) => !ts.isEmptyStatement(stmt),
+      );
+      if (!hasExecutableStatement) {
+        findings.push({
+          ruleId: 'FD-L4-01',
+          file: normalizedFile,
+          line: lineAt(node.getStart(sourceFile)),
+          message: `FD-L4-01 swallowed catch block in ${normalizedFile}:${lineAt(node.getStart(sourceFile))}`,
+        });
+      }
+    }
+
+    // FD-L4-03: Skipped or exclusive test call (it.skip, test.only, describe.skip, etc.)
+    // FD-L3-02: Dynamic eval(...) call
+    if (ts.isCallExpression(node)) {
+      const expr = node.expression;
+      if (ts.isPropertyAccessExpression(expr)) {
+        if (
+          ts.isIdentifier(expr.expression) &&
+          TEST_RUNNER_IDENTIFIERS.has(expr.expression.text) &&
+          SKIP_OR_ONLY_PROPS.has(expr.name.text)
+        ) {
+          const line = lineAt(node.getStart(sourceFile));
+          findings.push({
+            ruleId: 'FD-L4-03',
+            file: normalizedFile,
+            line,
+            message: `FD-L4-03 ${expr.expression.text}.${expr.name.text}() detected in ${normalizedFile}:${line}`,
+          });
+        }
+      } else if (ts.isElementAccessExpression(expr)) {
+        if (
+          ts.isIdentifier(expr.expression) &&
+          TEST_RUNNER_IDENTIFIERS.has(expr.expression.text) &&
+          expr.argumentExpression &&
+          ts.isStringLiteralLike(expr.argumentExpression) &&
+          SKIP_OR_ONLY_PROPS.has(expr.argumentExpression.text)
+        ) {
+          const line = lineAt(node.getStart(sourceFile));
+          findings.push({
+            ruleId: 'FD-L4-03',
+            file: normalizedFile,
+            line,
+            message: `FD-L4-03 ${expr.expression.text}['${expr.argumentExpression.text}']() detected in ${normalizedFile}:${line}`,
+          });
+        }
+      } else if (ts.isIdentifier(expr) && expr.text === 'eval') {
+        const line = lineAt(node.getStart(sourceFile));
+        findings.push({
+          ruleId: 'FD-L3-02',
+          file: normalizedFile,
+          line,
+          message: `FD-L3-02 eval() call detected in ${normalizedFile}:${line}`,
+        });
+      }
+    }
+
+    // FD-L3-02: Dynamic `new Function(...)` constructor
+    if (ts.isNewExpression(node)) {
+      if (ts.isIdentifier(node.expression) && node.expression.text === 'Function') {
+        const line = lineAt(node.getStart(sourceFile));
+        findings.push({
+          ruleId: 'FD-L3-02',
+          file: normalizedFile,
+          line,
+          message: `FD-L3-02 new Function() detected in ${normalizedFile}:${line}`,
+        });
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+
+  // 2. TypeScript lexer scan for real comment trivia only (ignores string/template literals)
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKind === ts.ScriptKind.TSX || scriptKind === ts.ScriptKind.JSX
+      ? ts.LanguageVariant.JSX
+      : ts.LanguageVariant.Standard,
+    sourceText,
+  );
+
+  let token = scanner.scan();
+  while (token !== ts.SyntaxKind.EndOfFileToken) {
+    if (
+      token === ts.SyntaxKind.SingleLineCommentTrivia ||
+      token === ts.SyntaxKind.MultiLineCommentTrivia
+    ) {
+      const commentText = scanner.getTokenText();
+      const commentStart = scanner.getTokenPos();
+      const line = lineAt(commentStart);
+
+      if (TS_SUPPRESSION_COMMENT_REGEX.test(commentText)) {
+        findings.push({
+          ruleId: 'FD-L4-04',
+          file: normalizedFile,
+          line,
+          message: `FD-L4-04 TypeScript suppression directive in ${normalizedFile}:${line}`,
+        });
+      }
+      if (LINT_SUPPRESSION_COMMENT_REGEX.test(commentText)) {
+        findings.push({
+          ruleId: 'FD-L4-05',
+          file: normalizedFile,
+          line,
+          message: `FD-L4-05 lint suppression directive in ${normalizedFile}:${line}`,
+        });
+      }
+    }
+    token = scanner.scan();
+  }
+
+  return findings;
 }
 
 function shannonEntropy(str: string): number {
@@ -147,7 +316,7 @@ function checkSymlinks(workspaceDir: string): string[] {
   return errors;
 }
 
-function getWorkspaceChangedFiles(workspaceDir: string): string[] {
+export function getWorkspaceChangedFiles(workspaceDir: string): string[] {
   const statusRes = spawnSync('git', ['status', '--porcelain', '-uall'], {
     cwd: workspaceDir,
     encoding: 'utf8',
@@ -168,7 +337,7 @@ function getWorkspaceChangedFiles(workspaceDir: string): string[] {
   return Array.from(new Set(files)).sort();
 }
 
-function getWorkspacePatchDiff(workspaceDir: string): string {
+export function getWorkspacePatchDiff(workspaceDir: string): string {
   // Inspect both staged and unstaged changes against HEAD
   const diffRes = spawnSync('git', ['diff', 'HEAD', '--no-ext-diff', '--unified=3'], {
     cwd: workspaceDir,
@@ -218,40 +387,49 @@ function scanSecretsInDiff(patchDiff: string): string[] {
 
 function countResidualBlockingDefects(
   workspaceDir: string,
-  allowlistedFiles: readonly string[],
+  targetFiles: readonly string[],
 ): { count: number; details: string[] } {
-  let count = 0;
   const details: string[] = [];
+  const uniqueFiles = Array.from(new Set(targetFiles.map(normalizePath))).sort();
 
-  for (const relFile of allowlistedFiles) {
+  for (const relFile of uniqueFiles) {
+    if (!TS_JS_EXTENSION_REGEX.test(relFile)) {
+      continue;
+    }
     const full = path.join(workspaceDir, relFile);
     if (!fs.existsSync(full) || !fs.lstatSync(full).isFile()) {
       continue;
     }
     const content = fs.readFileSync(full, 'utf8');
-    for (const rule of RESIDUAL_BLOCKING_PATTERNS) {
-      if (rule.regex.test(content)) {
-        count++;
-        details.push(`${rule.ruleId} still present in ${relFile}`);
-      }
+    const astFindings = analyzeSourceWithAst(relFile, content);
+    for (const finding of astFindings) {
+      details.push(finding.message);
     }
   }
 
-  return { count, details };
+  return { count: details.length, details };
 }
 
 export interface AcceptEvalOptions {
   workspaceDir: string;
-  reportBeforePath: string;
-  outputDir: string;
+  reportBeforePath?: string;
+  reportBefore?: EvalReportBefore;
+  outputDir?: string;
   afterBlockingCountOverride?: number;
 }
 
 export function runAcceptEval(options: AcceptEvalOptions): EvalVerdict {
-  const rawReport = JSON.parse(
-    fs.readFileSync(options.reportBeforePath, 'utf8'),
-  ) as unknown;
-  const reportBefore = ReportBeforeSchema.parse(rawReport);
+  let reportBefore: EvalReportBefore;
+  if (options.reportBefore) {
+    reportBefore = ReportBeforeSchema.parse(options.reportBefore);
+  } else if (options.reportBeforePath) {
+    const rawReport = JSON.parse(
+      fs.readFileSync(options.reportBeforePath, 'utf8'),
+    ) as unknown;
+    reportBefore = ReportBeforeSchema.parse(rawReport);
+  } else {
+    throw new Error('Either reportBeforePath or reportBefore must be provided.');
+  }
 
   const failureReasons: string[] = [];
 
@@ -289,7 +467,7 @@ export function runAcceptEval(options: AcceptEvalOptions): EvalVerdict {
     );
   }
 
-  // 4. Secret-pattern scan on candidate diff
+  // 4. Secret-pattern scan on candidate diff (git diff HEAD)
   const patchDiff = getWorkspacePatchDiff(options.workspaceDir);
   const secretHits = scanSecretsInDiff(patchDiff);
   const secretScanOk = secretHits.length === 0;
@@ -297,14 +475,15 @@ export function runAcceptEval(options: AcceptEvalOptions): EvalVerdict {
     failureReasons.push(`Secret patterns detected: ${secretHits.join(', ')}`);
   }
 
-  // 5. Post-repair blocking findings check
+  // 5. Post-repair blocking findings check via TypeScript Compiler API AST
   let afterBlockingCount: number;
   if (typeof options.afterBlockingCountOverride === 'number') {
     afterBlockingCount = options.afterBlockingCountOverride;
   } else {
+    const filesToInspect = Array.from(new Set([...allowlist, ...changedFiles]));
     const residual = countResidualBlockingDefects(
       options.workspaceDir,
-      Array.from(allowlist),
+      filesToInspect,
     );
     afterBlockingCount = residual.count;
     if (residual.details.length > 0) {
@@ -340,12 +519,14 @@ export function runAcceptEval(options: AcceptEvalOptions): EvalVerdict {
     failureReasons,
   });
 
-  fs.mkdirSync(options.outputDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(options.outputDir, 'eval-verdict.json'),
-    `${JSON.stringify(verdict, null, 2)}\n`,
-    'utf8',
-  );
+  if (options.outputDir) {
+    fs.mkdirSync(options.outputDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(options.outputDir, 'eval-verdict.json'),
+      `${JSON.stringify(verdict, null, 2)}\n`,
+      'utf8',
+    );
+  }
 
   return verdict;
 }

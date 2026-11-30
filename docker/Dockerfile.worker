@@ -7,13 +7,20 @@ RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
 RUN addgroup -g 10001 crew && adduser -D -u 10001 -G crew crew
 WORKDIR /opt/crew/worker
 
+# Install pinned production dependencies (zod, tsx, typescript)
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 
-# Bake immutable file-only fluorodiff-exorcist agent config owned by root (0444)
-COPY --chown=root:root .kiro/agents/fluorodiff-exorcist.json /opt/crew/agents/fluorodiff-exorcist.json
+# Bake immutable file-only fluorodiff-exorcist agent config in Kiro CLI auto-discovery paths (0444, root-owned)
+RUN mkdir -p /opt/crew/worker/.kiro/agents /opt/crew/worker/.kiro/steering /home/crew/.kiro/agents
+COPY --chown=root:root .kiro/agents/fluorodiff-exorcist.json /opt/crew/worker/.kiro/agents/fluorodiff-exorcist.json
+COPY --chown=root:root .kiro/agents/fluorodiff-exorcist.json /home/crew/.kiro/agents/fluorodiff-exorcist.json
+COPY --chown=root:root .kiro/steering/crew-safety-boundaries.md /opt/crew/worker/.kiro/steering/crew-safety-boundaries.md
 COPY --chown=root:root dist/ ./dist/
-RUN chmod 0444 /opt/crew/agents/fluorodiff-exorcist.json
+RUN chmod 0444 \
+  /opt/crew/worker/.kiro/agents/fluorodiff-exorcist.json \
+  /home/crew/.kiro/agents/fluorodiff-exorcist.json \
+  /opt/crew/worker/.kiro/steering/crew-safety-boundaries.md
 
 USER crew
 ENTRYPOINT ["node", "/opt/crew/worker/dist/src/run-single-pass.js"]

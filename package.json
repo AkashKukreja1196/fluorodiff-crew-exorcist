@@ -4,19 +4,27 @@
   "description": "Companion Kiro Crew Conductor Mode PR patrol, single-pass isolated repair runner, secret-free offline evaluator, and least-privilege review branch publisher for FluoroDiff.",
   "license": "MIT",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "fluorodiff-crew": "./dist/cli.js"
+  },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./cli": {
+      "types": "./dist/src/cli.d.ts",
+      "import": "./dist/src/cli.js"
     },
     "./eval": {
-      "import": "./evals/accept-eval.ts"
+      "types": "./dist/evals/accept-eval.d.ts",
+      "import": "./dist/evals/accept-eval.js"
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs=>{fs.writeFileSync('dist/cli.js','#!/usr/bin/env node\\nimport \\'./src/cli.js\\';\\n','utf8');fs.chmodSync('dist/cli.js',0o755);fs.chmodSync('dist/src/cli.js',0o755);})\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -26,12 +34,12 @@
     "node": ">=22.14.0"
   },
   "dependencies": {
+    "tsx": "4.20.3",
+    "typescript": "5.9.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
-    "tsx": "4.20.3",
-    "typescript": "5.9.3",
     "vitest": "5.1.2"
   }
 }

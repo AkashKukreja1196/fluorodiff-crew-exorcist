@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { EvalVerdictSchema, runAcceptEval } from '../evals/accept-eval.js';
+import {
+  analyzeSourceWithAst,
+  EvalVerdictSchema,
+  runAcceptEval,
+} from '../evals/accept-eval.js';
 
 const tempDirs: string[] = [];
 
@@ -240,5 +244,70 @@ describe('evals/accept-eval.ts offline deterministic evaluator', () => {
       'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     );
     expect(() => EvalVerdictSchema.parse(cleanVerdict)).not.toThrow();
+  });
+
+  it('uses TypeScript Compiler API AST to detect swallowed catch, it.skip/test.only, @ts-ignore/@ts-nocheck, and eval/new Function', () => {
+    const defectiveSource = [
+      '// @ts-nocheck',
+      'export function risky(code: string) {',
+      '  try {',
+      '    // @ts-ignore',
+      '    return eval(code);',
+      '  } catch (err) {',
+      '    /* intentionally swallowed */',
+      '  }',
+      '  const fn = new Function("return 1");',
+      '  return fn();',
+      '}',
+      'it.skip("skipped test", () => {});',
+      'test.only("exclusive test", () => {});',
+    ].join('\n');
+
+    const findings = analyzeSourceWithAst('src/defective.ts', defectiveSource);
+    const ruleIds = findings.map((f) => f.ruleId);
+    expect(ruleIds).toContain('FD-L4-01');
+    expect(ruleIds).toContain('FD-L4-03');
+    expect(ruleIds).toContain('FD-L4-04');
+    expect(ruleIds).toContain('FD-L3-02');
+    expect(findings.filter((f) => f.ruleId === 'FD-L4-03')).toHaveLength(2);
+    expect(findings.filter((f) => f.ruleId === 'FD-L4-04')).toHaveLength(2);
+    expect(findings.filter((f) => f.ruleId === 'FD-L3-02')).toHaveLength(2);
+  });
+
+  it('does NOT false-positive on defect patterns inside string literals (proving AST parsing over regex)', () => {
+    const safeSource = [
+      'export const docs = {',
+      '  catchExample: "try { run(); } catch (err) {}",',
+      '  skipExample: "it.skip(\'foo\', () => {}) and test.only(\'bar\', () => {})",',
+      '  tsIgnoreDoc: "// @ts-ignore and // @ts-nocheck should never be used",',
+      '  evalDoc: "Avoid eval(input) and new Function(src)",',
+      '};',
+    ].join('\n');
+
+    const findings = analyzeSourceWithAst('src/docs.tsx', safeSource);
+    expect(findings).toEqual([]);
+  });
+
+  it('parses JSX/TSX and JS files cleanly with AST checks in runAcceptEval', () => {
+    const { workspace, reportBeforePath, outputDir } = createGitWorkspace();
+    fs.writeFileSync(
+      path.join(workspace, 'src', 'handler.ts'),
+      [
+        'export const hint = "catch (e) {} it.skip() @ts-ignore";',
+        'export function runTask(fn: () => void): void {',
+        '  try {',
+        '    fn();',
+        '  } catch (err) {',
+        '    throw err;',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const verdict = runAcceptEval({ workspaceDir: workspace, reportBeforePath, outputDir });
+    expect(verdict.verdict).toBe('PASS');
+    expect(verdict.afterBlockingCount).toBe(0);
+    expect(verdict.checks.zeroBlockingFindings).toBe('pass');
   });
 });

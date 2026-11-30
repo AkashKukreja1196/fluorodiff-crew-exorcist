@@ -7,13 +7,18 @@ RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
 RUN addgroup -g 10001 crew && adduser -D -u 10001 -G crew crew
 WORKDIR /opt/crew/evals
 
-# Pinned tsx + zod offline dependencies
-COPY evals/package.json ./
-RUN pnpm install --prod
+# Pinned offline production dependencies (tsx, typescript, zod) installed via frozen lockfile
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --prod
 
 # Bake immutable accept-eval.ts owned by root (read-only 0444 so workspace cannot tamper)
 COPY --chown=root:root evals/accept-eval.ts /opt/crew/evals/accept-eval.ts
 RUN chmod 0444 /opt/crew/evals/accept-eval.ts
+
+# Ensure tsx writes only to the mounted tmpfs under --network=none --read-only (ZERO secret env vars)
+ENV TMPDIR=/tmp
+ENV XDG_CACHE_HOME=/tmp/.cache
+ENV TSX_DISABLE_CACHE=1
 
 # Expected runtime flags:
 #   --network=none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m
