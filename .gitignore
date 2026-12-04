@@ -4,7 +4,7 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# Ephemeral runtime work directories (NEVER ignore .kiro/)
+# Ephemeral runtime work directories (Kiro config directory stays tracked)
 .fluorodiff-work/
 tmp/
 .tmp/
